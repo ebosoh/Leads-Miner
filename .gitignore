@@ -19,6 +19,7 @@ env/
 **/debug_page.html
 **/input.csv
 **/*.log
+**/*.db
 
 # IDE files
 .vscode/

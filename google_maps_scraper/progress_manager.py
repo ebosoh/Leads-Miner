@@ -1,50 +1,126 @@
-import json
+import sqlite3
 import os
-
-PROGRESS_FILE = 'scraping_progress.json'
+from db_manager import get_db_connection
 
 class ProgressManager:
-    def __init__(self, file_path=PROGRESS_FILE):
-        self.file_path = file_path
-        self.progress = self._load_file()
-
-    def _load_file(self):
-        if os.path.exists(self.file_path):
-            try:
-                with open(self.file_path, 'r') as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return []
-        return []
-
-    def _save_file(self):
-        try:
-            with open(self.file_path, 'w') as f:
-                json.dump(self.progress, f, indent=4)
-        except IOError as e:
-            print(f"Error saving progress file: {e}")
+    def __init__(self, file_path=None):
+        # Keep the file_path argument for backward compatibility, but we use SQLite
+        pass
 
     def is_completed(self, city, keyword, unit):
-        task_id = self._get_task_id(city, keyword, unit)
-        return task_id in self.progress
+        """Checks if a search task (by city, keyword, and unit) has been completed."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM search_tasks WHERE city = ? AND keyword = ? AND administrative_unit = ? AND status = 'COMPLETED_WHOLLY'",
+            (city.strip().lower(), keyword.strip().lower(), unit.strip().lower())
+        )
+        row = cursor.fetchone()
+        conn.close()
+        return row is not None
 
-    def save_progress(self, city, keyword, unit):
-        task_id = self._get_task_id(city, keyword, unit)
-        if task_id not in self.progress:
-            self.progress.append(task_id)
-            self._save_file()
-
-    def clear_progress(self):
-        self.progress = []
-        if os.path.exists(self.file_path):
-            try:
-                os.remove(self.file_path)
-            except IOError as e:
-                print(f"Error removing progress file: {e}")
-
-    def _get_task_id(self, city, keyword, unit):
-        # Create a unique string identifier for the task
-        return f"{city.strip().lower()}|{keyword.strip().lower()}|{unit.strip().lower()}"
+    def save_progress(self, city, keyword, unit, status='COMPLETED_WHOLLY', results_count=0):
+        """Saves search task completion status to the database."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """INSERT INTO search_tasks (city, keyword, administrative_unit, status, results_count, last_scraped_at)
+               VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(city, keyword, administrative_unit) 
+               DO UPDATE SET status = excluded.status, results_count = excluded.results_count, last_scraped_at = CURRENT_TIMESTAMP""",
+            (city.strip().lower(), keyword.strip().lower(), unit.strip().lower(), status, results_count)
+        )
+        conn.commit()
+        conn.close()
 
     def get_completed_count(self):
-        return len(self.progress)
+        """Returns the number of completed tasks."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM search_tasks WHERE status = 'COMPLETED_WHOLLY'")
+        count = cursor.fetchone()[0]
+        conn.close()
+        return count
+
+    def clear_progress(self):
+        """Deletes all tasks and cached leads to start fresh."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM search_tasks")
+        cursor.execute("DELETE FROM leads")
+        conn.commit()
+        conn.close()
+
+    # ── Lead-level deduplication and syncing additions ─────────────────────
+
+    def is_url_scraped(self, scraped_url):
+        """Checks if a business lead (by canonical URL) has already been scraped."""
+        if not scraped_url:
+            return False
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM leads WHERE scraped_url = ?", (scraped_url,))
+        row = cursor.fetchone()
+        conn.close()
+        return row is not None
+
+    def save_lead(self, lead_data, city, keyword, unit):
+        """Saves an enriched business lead to the SQLite database."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Normalize fields
+        url = lead_data.get("Scraped_URL", lead_data.get("Scraped url", ""))
+        
+        try:
+            cursor.execute(
+                """INSERT INTO leads (
+                       business_name, address, phone, email, website, 
+                       facebook, tiktok, instagram, twitter, scraped_url, 
+                       city, keyword, administrative_unit, synced
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+                (
+                    lead_data.get("Business_Name", ""),
+                    lead_data.get("Address", ""),
+                    lead_data.get("Phone", ""),
+                    lead_data.get("Email", ""),
+                    lead_data.get("Website", ""),
+                    lead_data.get("Facebook", ""),
+                    lead_data.get("TikTok", ""),
+                    lead_data.get("Instagram", ""),
+                    lead_data.get("X (Twitter)", lead_data.get("Twitter", "")),
+                    url,
+                    city,
+                    keyword,
+                    unit
+                )
+            )
+            conn.commit()
+            success = True
+        except sqlite3.IntegrityError:
+            # If the URL already exists, ignore or log duplicate.
+            # We can also do an update if needed, but since it is already scraped, we skip.
+            success = False
+        finally:
+            conn.close()
+        return success
+
+    def get_unsynced_leads(self):
+        """Retrieves all leads that have not yet been successfully synced to Google Sheets."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM leads WHERE synced = 0")
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+
+    def mark_leads_as_synced(self, lead_ids):
+        """Marks a batch of leads as synced in the database."""
+        if not lead_ids:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        placeholders = ",".join("?" for _ in lead_ids)
+        cursor.execute(f"UPDATE leads SET synced = 1 WHERE id IN ({placeholders})", tuple(lead_ids))
+        conn.commit()
+        conn.close()

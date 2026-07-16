@@ -40,11 +40,8 @@ async def main():
         # Start Playwright
         await maps_scraper.start()
 
+        loop_counter = 0
         for index, row in df.iterrows():
-            # Check if index processed
-            # We use str(index) as the progress manager expects strings for IDs if we were using it generically, 
-            # but here we just need to know if it's completed.
-            # I'll update ProgressManager to be more flexible or just use a specific ID.
             task_id = f"row_{index}"
             if pm.is_completed(task_id, "", ""): # city/keyword/unit not used for row-based progress
                 print(f"Skipping row {index} (already processed).")
@@ -58,6 +55,13 @@ async def main():
             if not all([city, admin_unit, sheet_id, keyword]):
                 print(f"Skipping row {index}: Missing data")
                 continue
+
+            # Recycle browser every 20 queries to prevent memory leaks
+            loop_counter += 1
+            if loop_counter % 20 == 0:
+                print("[main] Recycling Playwright browser context...")
+                await maps_scraper.stop()
+                await maps_scraper.start()
 
             search_query = f"{keyword} in {admin_unit}, {city}"
             print(f"Processing: {search_query}")
@@ -93,14 +97,54 @@ async def main():
                 if not business.get('Website'):
                     business['Scraped url'] = "N/A" # Default if no website
 
-            # 5. Export to Sheets
-            print(f"Exporting to Sheet: {sheet_id}")
-            sheet_manager = SheetManager(sheet_id, 'service_account.json')
-            sheet_manager.write_data(businesses)
-            
+            # 5. Save to SQLite database locally first
+            print(f"Saving {len(businesses)} leads to SQLite database...")
+            for business in businesses:
+                # Ensure Scraped_URL / Scraped url is present for database unique constraint check
+                if not business.get("Scraped_URL"):
+                    business["Scraped_URL"] = business.get("Scraped url", "")
+                pm.save_lead(business, city, keyword, admin_unit)
+
+            # 6. Export unsynced leads from SQLite to Google Sheets (Self-healing sync)
+            print(f"Syncing unsynced leads to Sheet: {sheet_id}")
+            try:
+                sheet_manager = SheetManager(sheet_id, 'service_account.json')
+                unsynced_leads = pm.get_unsynced_leads()
+                if unsynced_leads:
+                    # Map database records to the keys expected by SheetManager
+                    leads_to_write = []
+                    for lead in unsynced_leads:
+                        mapped_lead = {
+                            "Business_Name": lead.get("business_name", ""),
+                            "Address": lead.get("address", ""),
+                            "Phone": lead.get("phone", ""),
+                            "Email": lead.get("email", ""),
+                            "Website": lead.get("website", ""),
+                            "Facebook": lead.get("facebook", ""),
+                            "TikTok": lead.get("tiktok", ""),
+                            "Instagram": lead.get("instagram", ""),
+                            "X (Twitter)": lead.get("twitter", ""),
+                            "Scraped url": lead.get("scraped_url", "")
+                        }
+                        leads_to_write.append((lead["id"], mapped_lead))
+                    
+                    # Write in batch
+                    raw_leads = [item[1] for item in leads_to_write]
+                    res = sheet_manager.write_data(raw_leads)
+                    if res.get("success"):
+                        synced_ids = [item[0] for item in leads_to_write]
+                        pm.mark_leads_as_synced(synced_ids)
+                        print(f"Successfully synced {len(synced_ids)} leads to Google Sheets.")
+                    else:
+                        print(f"Warning: Google Sheets sync failed: {res.get('message')}. Leads remain cached locally in SQLite.")
+                else:
+                    print("All local leads are already synced.")
+            except Exception as e_sync:
+                print(f"Warning: An error occurred during Google Sheets sync: {e_sync}. Leads remain cached locally in SQLite.")
+
             # Update progress
             pm.save_progress(task_id, "", "")
-            print("Export complete for this row. Progress saved.")
+            print("Row complete. Progress saved.")
 
     except Exception as e:
         print(f"An error occurred: {e}")

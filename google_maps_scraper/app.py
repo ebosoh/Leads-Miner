@@ -203,6 +203,7 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
 
     progress_bar = status_container.progress(0)
     current_step = 0
+    loop_counter = 0
 
     # Live stats
     stats = {"total": 0, "with_email": 0, "with_social": 0, "with_website": 0}
@@ -268,6 +269,13 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
                             progress_bar.progress(min(current_step / max(total_combinations, 1), 1.0))
                             continue
 
+                        # Recycle browser every 20 queries to prevent memory leaks
+                        loop_counter += 1
+                        if loop_counter % 20 == 0:
+                            st.write("🔄 Recycling Playwright browser context to prevent memory leaks...")
+                            await maps_scraper.stop()
+                            await maps_scraper.start()
+
                         st.write(f"**[{current_step}/{total_combinations}]** `{query}`")
 
                         businesses = await maps_scraper.scrape(
@@ -309,31 +317,59 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
                         enrich_bar.empty()
                         update_stats_box()
 
-                        # Export
-                        st.write(f"Exporting {len(businesses)} leads to Sheet…")
+                        # Export to SQLite local buffer first
+                        st.write(f"Saving {len(businesses)} leads to SQLite database...")
+                        for business in businesses:
+                            if not business.get("Scraped_URL"):
+                                business["Scraped_URL"] = business.get("Scraped url", "")
+                            pm.save_lead(business, city, kw, area_key)
+
+                        # Sync unsynced leads from SQLite to Google Sheets (Self-healing sync)
+                        st.write(f"Syncing unsynced leads from SQLite to Google Sheets...")
                         try:
                             sm = SheetManager(sheet_id, "service_account.json")
-                            res = sm.write_data(businesses)
-                            if res["success"]:
-                                if res["appended"] > 0:
-                                    st.success(f"✅ {res['appended']} new rows added ({res['duplicates']} duplicates skipped)")
+                            unsynced_leads = pm.get_unsynced_leads()
+                            if unsynced_leads:
+                                leads_to_write = []
+                                for lead in unsynced_leads:
+                                    mapped_lead = {
+                                        "Business_Name": lead.get("business_name", ""),
+                                        "Address": lead.get("address", ""),
+                                        "Phone": lead.get("phone", ""),
+                                        "Email": lead.get("email", ""),
+                                        "Website": lead.get("website", ""),
+                                        "Facebook": lead.get("facebook", ""),
+                                        "TikTok": lead.get("tiktok", ""),
+                                        "Instagram": lead.get("instagram", ""),
+                                        "X (Twitter)": lead.get("twitter", ""),
+                                        "Scraped url": lead.get("scraped_url", "")
+                                    }
+                                    leads_to_write.append((lead["id"], mapped_lead))
+                                
+                                raw_leads = [item[1] for item in leads_to_write]
+                                res = sm.write_data(raw_leads)
+                                if res.get("success"):
+                                    synced_ids = [item[0] for item in leads_to_write]
+                                    pm.mark_leads_as_synced(synced_ids)
+                                    
+                                    appended_count = res.get("appended", 0)
+                                    dups_count = res.get("duplicates", 0)
+                                    if appended_count > 0:
+                                        st.success(f"✅ Synced {appended_count} new rows to Google Sheets ({dups_count} duplicates skipped).")
+                                        leads_mined_this_unit += appended_count
+                                    else:
+                                        st.info(f"ℹ️ All {dups_count} leads in this sync were already in Google Sheets.")
                                     pm.save_progress(city, kw, area_key)
-                                    leads_mined_this_unit += res["appended"]
                                 else:
-                                    st.info(f"ℹ️ All {res['duplicates']} already in sheet.")
+                                    msg = res.get("message", "Unknown error")
+                                    st.warning(f"⚠️ Sheets sync failed: {msg}. Leads are safe in SQLite.")
                                     pm.save_progress(city, kw, area_key)
-                                    if res["duplicates"] > 0:
-                                        st.warning(f"⚠️ Encountered 100% duplicates ({res['duplicates']} leads) for query `{query}`.")
                             else:
-                                msg = res["message"]
-                                if "PERMISSION" in msg or "NOT FOUND" in msg:
-                                    st.error(msg)
-                                    return False
-                                st.error(f"❌ Sheet write failed: {msg}")
-                                return False
+                                st.info("ℹ️ All local leads are already synced.")
+                                pm.save_progress(city, kw, area_key)
                         except Exception as e_sheet:
-                            st.error(f"❌ Export error: {e_sheet}")
-                            return False
+                            st.warning(f"⚠️ Sheets sync error: {e_sheet}. Leads are safe in SQLite.")
+                            pm.save_progress(city, kw, area_key)
 
                         progress_bar.progress(min(current_step / max(total_combinations, 1), 1.0))
 

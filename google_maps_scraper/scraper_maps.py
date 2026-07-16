@@ -15,6 +15,7 @@ from playwright.async_api import async_playwright
 import asyncio
 import re
 from location_filter import is_valid_for_country
+from progress_manager import ProgressManager
 
 
 class MapsScraper:
@@ -23,6 +24,7 @@ class MapsScraper:
         self.browser = None
         self.page = None
         self.playwright = None
+        self.pm = ProgressManager()
 
     async def start(self):
         self.playwright = await async_playwright().start()
@@ -179,21 +181,48 @@ class MapsScraper:
                     if any(w in item_text for w in ["Sponsored", "Ad ·", "Paid ·"]):
                         continue
 
+                    # Pre-click deduplication check
+                    canon = None
+                    try:
+                        anchor = item.locator('a[href*="/maps/place/"]').first
+                        if await anchor.count() > 0:
+                            href = await anchor.get_attribute("href")
+                            if href:
+                                canon = self._canonical_url(href)
+                    except Exception as e_url:
+                        print(f"[maps]   Could not resolve pre-click URL: {e_url}")
+
+                    if canon:
+                        if canon in seen_urls:
+                            print(f"[maps]   Duplicate in session, skipping (pre-click): {canon}")
+                            continue
+                        if self.pm.is_url_scraped(canon):
+                            print(f"[maps]   Already scraped in DB, skipping (pre-click): {canon}")
+                            continue
+
                     await item.scroll_into_view_if_needed()
                     await item.click()
                     await asyncio.sleep(1.8)
 
-                    # Deduplicate by canonical URL
+                    # Fallback deduplication by canonical URL after clicking (in case pre-click check missed it)
                     current_url = self.page.url
-                    canon = self._canonical_url(current_url)
-                    if canon in seen_urls:
-                        print(f"[maps]   Duplicate, skipping: {canon}")
+                    post_canon = self._canonical_url(current_url)
+                    resolved_canon = canon if canon else post_canon
+
+                    if resolved_canon in seen_urls:
+                        print(f"[maps]   Duplicate in session, skipping: {resolved_canon}")
                         continue
-                    seen_urls.add(canon)
+                    if self.pm.is_url_scraped(resolved_canon):
+                        print(f"[maps]   Already scraped in DB, skipping: {resolved_canon}")
+                        continue
+
+                    seen_urls.add(resolved_canon)
 
                     data = await self.extract_details()
                     if not data.get("Business_Name"):
                         continue
+                    
+                    data["Scraped_URL"] = resolved_canon
                         
                     # --- STRICT GEO FILTERING ---
                     is_valid, reason = is_valid_for_country(data, expected_country, expected_phone_prefix)
