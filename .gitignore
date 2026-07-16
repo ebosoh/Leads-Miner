@@ -1,0 +1,25 @@
+# Virtual environment
+.venv/
+venv/
+ENV/
+env/
+
+# Python cache
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
+
+# Credentials / Secrets
+**/service_account.json
+**/.env
+
+# Local data & temp files
+**/scraping_progress.json
+**/debug_page.html
+**/input.csv
+**/*.log
+
+# IDE files
+.vscode/
+.idea/

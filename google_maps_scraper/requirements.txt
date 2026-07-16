@@ -1,0 +1,9 @@
+playwright
+gspread
+oauth2client
+pandas
+beautifulsoup4
+requests
+streamlit
+tenacity
+dnspython
