@@ -27,6 +27,16 @@ echo [3/3] Starting Application...
 echo.
 echo Launching Streamlit...
 py -m streamlit run app.py --server.port 8002
+if %errorlevel% neq 0 (
+    echo.
+    echo WARNING: Port 8002 may be in use. Trying port 8001...
+    py -m streamlit run app.py --server.port 8001
+)
+if %errorlevel% neq 0 (
+    echo.
+    echo WARNING: Port 8001 also failed. Trying default available port...
+    py -m streamlit run app.py
+)
 
 if %errorlevel% neq 0 (
     echo.

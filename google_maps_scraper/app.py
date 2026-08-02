@@ -104,6 +104,10 @@ st.markdown("""
 
 if "cities_list" not in st.session_state:
     st.session_state["cities_list"] = ""
+if "keywords_list" not in st.session_state:
+    st.session_state["keywords_list"] = ""
+if "sheet_id" not in st.session_state:
+    st.session_state["sheet_id"] = ""
 
 col1, col2 = st.columns(2)
 with col1:
@@ -116,13 +120,16 @@ with col1:
         help="Enter cities separated by commas. Warning: Do not leave unwanted default text here.",
     )
     st.session_state["cities_list"] = city_input
-    sheet_id_input = st.text_input("Google Sheet ID", placeholder="Your Google Sheet ID", key="sheet_id_fresh")
+    sheet_id_input = st.text_input("Google Sheet ID", value=st.session_state["sheet_id"], placeholder="Your Google Sheet ID", key="sheet_id_fresh")
+    st.session_state["sheet_id"] = sheet_id_input
 with col2:
     keywords_input = st.text_area(
         "Keywords (comma-separated)",
+        value=st.session_state["keywords_list"],
         placeholder="e.g. Hotels, Restaurants, Bars, Cafes",
         key="keywords_fresh",
     )
+    st.session_state["keywords_list"] = keywords_input
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Fetch Coverage (preview)
@@ -318,57 +325,76 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
                         update_stats_box()
 
                         # Export to SQLite local buffer first
-                        st.write(f"Saving {len(businesses)} leads to SQLite database...")
+                        st.write(f"💾 Processing {len(businesses)} lead(s) for SQLite database...")
+                        saved_db_count = 0
+                        dup_db_count = 0
                         for business in businesses:
                             if not business.get("Scraped_URL"):
                                 business["Scraped_URL"] = business.get("Scraped url", "")
-                            pm.save_lead(business, city, kw, area_key)
+                            is_new = pm.save_lead(business, city, kw, area_key)
+                            if is_new:
+                                saved_db_count += 1
+                            else:
+                                dup_db_count += 1
+
+                        if saved_db_count > 0:
+                            st.success(f"💾 Saved **{saved_db_count}** new lead(s) to SQLite database ({dup_db_count} duplicates skipped).")
+                        else:
+                            st.info(f"ℹ️ **0** new leads added to SQLite database ({dup_db_count} duplicates skipped — already saved).")
 
                         # Sync unsynced leads from SQLite to Google Sheets (Self-healing sync)
-                        st.write(f"Syncing unsynced leads from SQLite to Google Sheets...")
-                        try:
-                            sm = SheetManager(sheet_id, "service_account.json")
-                            unsynced_leads = pm.get_unsynced_leads()
-                            if unsynced_leads:
-                                leads_to_write = []
-                                for lead in unsynced_leads:
-                                    mapped_lead = {
-                                        "Business_Name": lead.get("business_name", ""),
-                                        "Address": lead.get("address", ""),
-                                        "Phone": lead.get("phone", ""),
-                                        "Email": lead.get("email", ""),
-                                        "Website": lead.get("website", ""),
-                                        "Facebook": lead.get("facebook", ""),
-                                        "TikTok": lead.get("tiktok", ""),
-                                        "Instagram": lead.get("instagram", ""),
-                                        "X (Twitter)": lead.get("twitter", ""),
-                                        "Scraped url": lead.get("scraped_url", "")
-                                    }
-                                    leads_to_write.append((lead["id"], mapped_lead))
-                                
-                                raw_leads = [item[1] for item in leads_to_write]
-                                res = sm.write_data(raw_leads)
-                                if res.get("success"):
-                                    synced_ids = [item[0] for item in leads_to_write]
-                                    pm.mark_leads_as_synced(synced_ids)
+                        if sheet_id and os.path.exists("service_account.json"):
+                            st.write(f"📊 Syncing unsynced leads from SQLite to Google Sheets...")
+                            try:
+                                sm = SheetManager(sheet_id, "service_account.json")
+                                unsynced_leads = pm.get_unsynced_leads()
+                                if unsynced_leads:
+                                    st.write(f"Found **{len(unsynced_leads)}** unsynced lead(s) in SQLite. Writing to Google Sheets...")
+                                    leads_to_write = []
+                                    for lead in unsynced_leads:
+                                        mapped_lead = {
+                                            "Business_Name": lead.get("business_name", ""),
+                                            "Address": lead.get("address", ""),
+                                            "Phone": lead.get("phone", ""),
+                                            "Email": lead.get("email", ""),
+                                            "Website": lead.get("website", ""),
+                                            "Facebook": lead.get("facebook", ""),
+                                            "TikTok": lead.get("tiktok", ""),
+                                            "Instagram": lead.get("instagram", ""),
+                                            "X (Twitter)": lead.get("twitter", ""),
+                                            "Scraped url": lead.get("scraped_url", "")
+                                        }
+                                        leads_to_write.append((lead["id"], mapped_lead))
                                     
-                                    appended_count = res.get("appended", 0)
-                                    dups_count = res.get("duplicates", 0)
-                                    if appended_count > 0:
-                                        st.success(f"✅ Synced {appended_count} new rows to Google Sheets ({dups_count} duplicates skipped).")
-                                        leads_mined_this_unit += appended_count
+                                    raw_leads = [item[1] for item in leads_to_write]
+                                    res = sm.write_data(raw_leads)
+                                    if res.get("success"):
+                                        synced_ids = [item[0] for item in leads_to_write]
+                                        pm.mark_leads_as_synced(synced_ids)
+                                        
+                                        appended_count = res.get("appended", 0)
+                                        dups_count = res.get("duplicates", 0)
+                                        if appended_count > 0:
+                                            st.success(f"✅ Synced **{appended_count}** new row(s) to Google Sheets ({dups_count} duplicates skipped in Google Sheets).")
+                                            leads_mined_this_unit += appended_count
+                                        else:
+                                            st.info(f"ℹ️ All {dups_count} lead(s) in this batch were already present in Google Sheets.")
+                                        pm.save_progress(city, kw, area_key)
                                     else:
-                                        st.info(f"ℹ️ All {dups_count} leads in this sync were already in Google Sheets.")
-                                    pm.save_progress(city, kw, area_key)
+                                        msg = res.get("message", "Unknown error")
+                                        st.warning(f"⚠️ Google Sheets sync failed: {msg}. Leads remain safe in SQLite.")
+                                        pm.save_progress(city, kw, area_key)
                                 else:
-                                    msg = res.get("message", "Unknown error")
-                                    st.warning(f"⚠️ Sheets sync failed: {msg}. Leads are safe in SQLite.")
+                                    st.info("ℹ️ All local leads in SQLite are already synced to Google Sheets.")
                                     pm.save_progress(city, kw, area_key)
-                            else:
-                                st.info("ℹ️ All local leads are already synced.")
+                            except Exception as e_sheet:
+                                st.warning(f"⚠️ Google Sheets sync error: {e_sheet}. Leads are safe in SQLite.")
                                 pm.save_progress(city, kw, area_key)
-                        except Exception as e_sheet:
-                            st.warning(f"⚠️ Sheets sync error: {e_sheet}. Leads are safe in SQLite.")
+                        else:
+                            if not sheet_id:
+                                st.info("ℹ️ Google Sheets sync skipped (Google Sheet ID was not provided).")
+                            elif not os.path.exists("service_account.json"):
+                                st.warning("⚠️ Google Sheets sync skipped (service_account.json missing). Upload credentials to enable sync.")
                             pm.save_progress(city, kw, area_key)
 
                         progress_bar.progress(min(current_step / max(total_combinations, 1), 1.0))
@@ -391,10 +417,25 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
 if "scraping_active" not in st.session_state:
     st.session_state["scraping_active"] = False
 
-can_start = bool(city_input and sheet_id_input and keywords_input and has_creds)
+sheets_sync_enabled = bool(sheet_id_input.strip() and has_creds)
+can_start = bool(city_input.strip() and keywords_input.strip())
 
 if not st.session_state["scraping_active"]:
-    if st.button("🚀 Start Scraping", disabled=not can_start):
+    missing_requirements = []
+    if not city_input.strip():
+        missing_requirements.append("Cities")
+    if not keywords_input.strip():
+        missing_requirements.append("Keywords")
+
+    if missing_requirements:
+        st.warning(f"⚠️ To enable **Start Scraping**, please enter: **{', '.join(missing_requirements)}**.")
+    else:
+        if sheets_sync_enabled:
+            st.success("✅ **Ready to scrape!** Google Sheets sync is enabled.")
+        else:
+            st.info("ℹ️ **Ready to scrape!** Leads will be saved locally in SQLite. *(Optional: Enter Sheet ID and upload service account credentials to enable live Google Sheets sync)*.")
+
+    if st.button("🚀 Start Scraping", disabled=not can_start, type="primary"):
         st.session_state["scraping_active"] = True
         st.rerun()
 else:
