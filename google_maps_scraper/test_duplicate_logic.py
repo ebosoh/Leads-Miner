@@ -49,5 +49,37 @@ class TestSheetManagerDuplicates(unittest.TestCase):
         self.assertEqual(appended_rows[0][1], "789 City Sq, Mombasa")
         self.assertEqual(appended_rows[1][0], "Artcaffe")
 
+    @patch('sheet_manager.SheetManager._get_sheet_with_retry')
+    @patch('sheet_manager.SheetManager._get_all_values_with_retry')
+    @patch('sheet_manager.SheetManager._append_rows_with_retry')
+    @patch('sheet_manager.SheetManager._append_row_with_retry')
+    def test_none_values_handling(self, mock_append_row, mock_append_rows, mock_get_values, mock_get_sheet):
+        headers = ["Business_Name", "Address", "Phone", "Email", "Website", "Facebook", "TikTok", "Instagram", "X (Twitter)", "Scraped url"]
+        mock_get_values.return_value = [headers]
+        
+        # Data containing None values (as returned by SQLite NULL columns)
+        data_with_nones = [
+            {
+                "Business_Name": "Hotel Test",
+                "Address": None,
+                "Phone": None,
+                "Email": "info@test.com",
+                "Website": None,
+                "Facebook": None,
+                "TikTok": None,
+                "Instagram": None,
+                "X (Twitter)": None,
+                "Scraped url": None
+            }
+        ]
+        
+        res = self.sm.write_data(data_with_nones)
+        self.assertTrue(res["success"])
+        self.assertEqual(res["appended"], 1)
+        
+        appended_rows = mock_append_rows.call_args[0][1]
+        self.assertEqual(appended_rows[0][0], "Hotel Test")
+        self.assertEqual(appended_rows[0][1], "") # None converted to ""
+
 if __name__ == '__main__':
     unittest.main()

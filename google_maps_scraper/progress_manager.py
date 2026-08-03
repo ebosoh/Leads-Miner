@@ -70,7 +70,9 @@ class ProgressManager:
         cursor = conn.cursor()
         
         # Normalize fields
-        url = lead_data.get("Scraped_URL", lead_data.get("Scraped url", ""))
+        url = lead_data.get("Scraped_URL") or lead_data.get("Scraped url") or lead_data.get("scraped_url") or ""
+        # If url is empty or 'N/A', store as None (SQL NULL) so SQLite's UNIQUE constraint allows multiple entries
+        db_url = url.strip() if url and url.strip() != "N/A" else None
         
         try:
             cursor.execute(
@@ -80,16 +82,16 @@ class ProgressManager:
                        city, keyword, administrative_unit, synced
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
                 (
-                    lead_data.get("Business_Name", ""),
-                    lead_data.get("Address", ""),
-                    lead_data.get("Phone", ""),
-                    lead_data.get("Email", ""),
-                    lead_data.get("Website", ""),
-                    lead_data.get("Facebook", ""),
-                    lead_data.get("TikTok", ""),
-                    lead_data.get("Instagram", ""),
-                    lead_data.get("X (Twitter)", lead_data.get("Twitter", "")),
-                    url,
+                    lead_data.get("Business_Name") or lead_data.get("business_name") or "",
+                    lead_data.get("Address") or lead_data.get("address") or "",
+                    lead_data.get("Phone") or lead_data.get("phone") or "",
+                    lead_data.get("Email") or lead_data.get("email") or "",
+                    lead_data.get("Website") or lead_data.get("website") or "",
+                    lead_data.get("Facebook") or lead_data.get("facebook") or "",
+                    lead_data.get("TikTok") or lead_data.get("tiktok") or "",
+                    lead_data.get("Instagram") or lead_data.get("instagram") or "",
+                    lead_data.get("X (Twitter)") or lead_data.get("Twitter") or lead_data.get("twitter") or "",
+                    db_url,
                     city,
                     keyword,
                     unit
@@ -98,8 +100,7 @@ class ProgressManager:
             conn.commit()
             success = True
         except sqlite3.IntegrityError:
-            # If the URL already exists, ignore or log duplicate.
-            # We can also do an update if needed, but since it is already scraped, we skip.
+            # If the specific URL already exists in DB
             success = False
         finally:
             conn.close()

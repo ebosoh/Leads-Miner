@@ -91,6 +91,50 @@ elif os.path.exists("service_account.json"):
 else:
     st.sidebar.warning("⚠️ No service_account.json found!")
 
+unsynced_leads_list = pm.get_unsynced_leads()
+if unsynced_leads_list:
+    st.sidebar.markdown("---")
+    st.sidebar.warning(f"📥 **{len(unsynced_leads_list)}** lead(s) in SQLite waiting to sync to Google Sheets.")
+    if st.sidebar.button("📊 Sync Pending Leads to Google Sheets"):
+        target_sheet_id = st.session_state.get("sheet_id", "").strip()
+        if not target_sheet_id:
+            st.sidebar.error("Please enter a Google Sheet ID in the input box first.")
+        elif not has_creds:
+            st.sidebar.error("Please upload service_account.json first.")
+        else:
+            with st.sidebar.spinner("Syncing leads to Google Sheets..."):
+                try:
+                    sm = SheetManager(target_sheet_id, "service_account.json")
+                    leads_to_write = []
+                    for lead in unsynced_leads_list:
+                        mapped_lead = {
+                            "Business_Name": lead.get("business_name") or "",
+                            "Address": lead.get("address") or "",
+                            "Phone": lead.get("phone") or "",
+                            "Email": lead.get("email") or "",
+                            "Website": lead.get("website") or "",
+                            "Facebook": lead.get("facebook") or "",
+                            "TikTok": lead.get("tiktok") or "",
+                            "Instagram": lead.get("instagram") or "",
+                            "X (Twitter)": lead.get("twitter") or "",
+                            "Scraped url": lead.get("scraped_url") or ""
+                        }
+                        leads_to_write.append((lead["id"], mapped_lead))
+                    
+                    raw_leads = [item[1] for item in leads_to_write]
+                    res = sm.write_data(raw_leads)
+                    if res.get("success"):
+                        synced_ids = [item[0] for item in leads_to_write]
+                        pm.mark_leads_as_synced(synced_ids)
+                        app_cnt = res.get("appended", 0)
+                        dup_cnt = res.get("duplicates", 0)
+                        st.sidebar.success(f"✅ Synced **{app_cnt}** lead(s) ({dup_cnt} duplicates skipped).")
+                        st.rerun()
+                    else:
+                        st.sidebar.error(f"❌ Sync failed: {res.get('message')}")
+                except Exception as e_manual:
+                    st.sidebar.error(f"❌ Sync error: {e_manual}")
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Main Inputs
 # ─────────────────────────────────────────────────────────────────────────────
@@ -353,16 +397,16 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
                                     leads_to_write = []
                                     for lead in unsynced_leads:
                                         mapped_lead = {
-                                            "Business_Name": lead.get("business_name", ""),
-                                            "Address": lead.get("address", ""),
-                                            "Phone": lead.get("phone", ""),
-                                            "Email": lead.get("email", ""),
-                                            "Website": lead.get("website", ""),
-                                            "Facebook": lead.get("facebook", ""),
-                                            "TikTok": lead.get("tiktok", ""),
-                                            "Instagram": lead.get("instagram", ""),
-                                            "X (Twitter)": lead.get("twitter", ""),
-                                            "Scraped url": lead.get("scraped_url", "")
+                                            "Business_Name": lead.get("business_name") or "",
+                                            "Address": lead.get("address") or "",
+                                            "Phone": lead.get("phone") or "",
+                                            "Email": lead.get("email") or "",
+                                            "Website": lead.get("website") or "",
+                                            "Facebook": lead.get("facebook") or "",
+                                            "TikTok": lead.get("tiktok") or "",
+                                            "Instagram": lead.get("instagram") or "",
+                                            "X (Twitter)": lead.get("twitter") or "",
+                                            "Scraped url": lead.get("scraped_url") or ""
                                         }
                                         leads_to_write.append((lead["id"], mapped_lead))
                                     

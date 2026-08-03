@@ -104,10 +104,9 @@ class SheetManager:
                 header_row_exists = existing_data[0] == headers
                 start_idx = 1 if header_row_exists else 0
                 for row in existing_data[start_idx:]:
-                    if row and len(row) > 1:
-                        # Normalize: name and address
-                        name = row[0].strip().lower()
-                        address = row[1].strip().lower()
+                    if row:
+                        name = (row[0] if len(row) > 0 else "").strip().lower()
+                        address = (row[1] if len(row) > 1 else "").strip().lower()
                         # Remove common noise from address for better matching
                         address = re.sub(r'\s+', ' ', address).strip()
                         if name:
@@ -118,8 +117,8 @@ class SheetManager:
             batch_duplicates = 0
             
             for item in data_list:
-                name = item.get("Business_Name", "").strip()
-                address = item.get("Address", "").strip()
+                name = (item.get("Business_Name") or item.get("business_name") or "").strip()
+                address = (item.get("Address") or item.get("address") or "").strip()
                 
                 # 1. Skip blank names
                 if not name:
@@ -146,14 +145,14 @@ class SheetManager:
                 row = [
                     name,
                     address,
-                    item.get("Phone", ""),
-                    item.get("Email", ""),
-                    item.get("Website", ""),
-                    item.get("Facebook", ""),
-                    item.get("TikTok", ""),
-                    item.get("Instagram", ""),
-                    item.get("X (Twitter)", ""),
-                    item.get("Scraped url", "")
+                    (item.get("Phone") or item.get("phone") or "").strip(),
+                    (item.get("Email") or item.get("email") or "").strip(),
+                    (item.get("Website") or item.get("website") or "").strip(),
+                    (item.get("Facebook") or item.get("facebook") or "").strip(),
+                    (item.get("TikTok") or item.get("tiktok") or "").strip(),
+                    (item.get("Instagram") or item.get("instagram") or "").strip(),
+                    (item.get("X (Twitter)") or item.get("Twitter") or item.get("twitter") or "").strip(),
+                    (item.get("Scraped url") or item.get("Scraped_URL") or item.get("scraped_url") or "").strip()
                 ]
                 rows_to_append.append(row)
                 existing_names.add(key) 

@@ -115,16 +115,16 @@ async def main():
                     leads_to_write = []
                     for lead in unsynced_leads:
                         mapped_lead = {
-                            "Business_Name": lead.get("business_name", ""),
-                            "Address": lead.get("address", ""),
-                            "Phone": lead.get("phone", ""),
-                            "Email": lead.get("email", ""),
-                            "Website": lead.get("website", ""),
-                            "Facebook": lead.get("facebook", ""),
-                            "TikTok": lead.get("tiktok", ""),
-                            "Instagram": lead.get("instagram", ""),
-                            "X (Twitter)": lead.get("twitter", ""),
-                            "Scraped url": lead.get("scraped_url", "")
+                            "Business_Name": lead.get("business_name") or "",
+                            "Address": lead.get("address") or "",
+                            "Phone": lead.get("phone") or "",
+                            "Email": lead.get("email") or "",
+                            "Website": lead.get("website") or "",
+                            "Facebook": lead.get("facebook") or "",
+                            "TikTok": lead.get("tiktok") or "",
+                            "Instagram": lead.get("instagram") or "",
+                            "X (Twitter)": lead.get("twitter") or "",
+                            "Scraped url": lead.get("scraped_url") or ""
                         }
                         leads_to_write.append((lead["id"], mapped_lead))
                     
