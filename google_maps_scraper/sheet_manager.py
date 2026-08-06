@@ -12,31 +12,36 @@ class SheetManager:
         self.creds = ServiceAccountCredentials.from_json_keyfile_name(creds_file, self.scope)
         self.client = gspread.authorize(self.creds)
 
-    def _extract_sheet_id(self, url_or_id):
+    @staticmethod
+    def extract_sheet_id(url_or_id):
         """
         Extracts the spreadsheet ID from a URL, partial path, or raw ID.
         """
         if not url_or_id:
             return ""
             
+        url_str = str(url_or_id).strip()
         # Pattern to match the ID in a Google Sheets URL
         pattern = r'/spreadsheets/d/([a-zA-Z0-9-_]+)'
-        match = re.search(pattern, url_or_id)
+        match = re.search(pattern, url_str)
         if match:
             return match.group(1)
             
         # If it's something like "spreadsheets/d/ID", handle it
-        if 'spreadsheets/d/' in url_or_id:
-            parts = url_or_id.split('spreadsheets/d/')
+        if 'spreadsheets/d/' in url_str:
+            parts = url_str.split('spreadsheets/d/')
             if len(parts) > 1:
                 return parts[1].split('/')[0]
                 
         # If it contains slashes but didn't match the above, it might be an invalid URL
         # or a different format. If no slashes, assume it's the raw ID.
-        if '/' not in url_or_id:
-            return url_or_id.strip()
+        if '/' not in url_str:
+            return url_str
             
-        return url_or_id.strip()
+        return url_str
+
+    def _extract_sheet_id(self, url_or_id):
+        return self.extract_sheet_id(url_or_id)
 
     @retry(
         stop=stop_after_attempt(5),
@@ -178,12 +183,14 @@ class SheetManager:
                 "message": "Success"
             }
             
-        except gspread.exceptions.SpreadsheetNotFound:
+        except (gspread.exceptions.SpreadsheetNotFound, gspread.exceptions.PermissionError, PermissionError) as e:
             email = self.creds.service_account_email
             msg = (
-                f"Spreadsheet NOT FOUND (404).\n"
-                f"1. Check your Sheet ID: '{self.sheet_id}'\n"
-                f"2. IMPORTANT: You must SHARE the sheet with this email:\n"
+                f"PERMISSION DENIED OR SHEET NOT FOUND (403/404).\n"
+                f"The service account cannot access Sheet ID '{self.sheet_id}'.\n"
+                f"1. Open your Google Sheet in your browser.\n"
+                f"2. Click the 'Share' button in the top right.\n"
+                f"3. Add this service account email as 'Editor':\n"
                 f"   👉 {email}"
             )
             print(msg)
@@ -191,7 +198,8 @@ class SheetManager:
 
         except gspread.exceptions.APIError as e:
             # Check for 403 Permission Denied
-            if e.response.status_code == 403:
+            status = getattr(getattr(e, 'response', None), 'status_code', None)
+            if status == 403 or "403" in str(e):
                 email = self.creds.service_account_email
                 msg = (
                     f"PERMISSION DENIED (403).\n"
@@ -203,7 +211,7 @@ class SheetManager:
                 )
                 print(msg)
                 return {"success": False, "message": msg}
-            elif e.response.status_code == 429:
+            elif status == 429 or "429" in str(e):
                 msg = "Rate limit exceeded. Try again in a few minutes."
                 print(msg)
                 return {"success": False, "message": msg}

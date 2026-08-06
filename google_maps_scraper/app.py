@@ -91,12 +91,24 @@ elif os.path.exists("service_account.json"):
 else:
     st.sidebar.warning("⚠️ No service_account.json found!")
 
+if has_creds:
+    try:
+        import json
+        with open("service_account.json", "r") as f:
+            sa_data = json.load(f)
+            sa_email = sa_data.get("client_email", "")
+            if sa_email:
+                st.sidebar.caption("🔑 **Service Account Email (Share Sheet with Editor access):**")
+                st.sidebar.code(sa_email, language=None)
+    except Exception:
+        pass
+
 unsynced_leads_list = pm.get_unsynced_leads()
 if unsynced_leads_list:
     st.sidebar.markdown("---")
     st.sidebar.warning(f"📥 **{len(unsynced_leads_list)}** lead(s) in SQLite waiting to sync to Google Sheets.")
     if st.sidebar.button("📊 Sync Pending Leads to Google Sheets"):
-        target_sheet_id = st.session_state.get("sheet_id", "").strip()
+        target_sheet_id = SheetManager.extract_sheet_id(st.session_state.get("sheet_id", ""))
         if not target_sheet_id:
             st.sidebar.error("Please enter a Google Sheet ID in the input box first.")
         elif not has_creds:
@@ -152,28 +164,28 @@ if "keywords_list" not in st.session_state:
     st.session_state["keywords_list"] = ""
 if "sheet_id" not in st.session_state:
     st.session_state["sheet_id"] = ""
+if "country_input" not in st.session_state:
+    st.session_state["country_input"] = ""
+if "phone_input" not in st.session_state:
+    st.session_state["phone_input"] = ""
 
 col1, col2 = st.columns(2)
 with col1:
-    country_input = st.text_input("Country (Optional)", key="country_input_fresh", placeholder="e.g. UK, Canada, USA", help="Prevents mining identically named cities from the wrong country.")
-    phone_prefix_input = st.text_input("Phone Dial Code (Optional)", key="phone_input_fresh", placeholder="e.g. +44", help="Strictly discards any leads that don't match this phone prefix.")
+    country_input = st.text_input("Country (Optional)", key="country_input", placeholder="e.g. UK, Canada, USA", help="Prevents mining identically named cities from the wrong country.")
+    phone_prefix_input = st.text_input("Phone Dial Code (Optional)", key="phone_input", placeholder="e.g. +44", help="Strictly discards any leads that don't match this phone prefix.")
     city_input = st.text_area(
         "Cities (comma-separated)",
-        value=st.session_state["cities_list"],
+        key="cities_list",
         placeholder="e.g. London, Manchester, Birmingham",
         help="Enter cities separated by commas. Warning: Do not leave unwanted default text here.",
     )
-    st.session_state["cities_list"] = city_input
-    sheet_id_input = st.text_input("Google Sheet ID", value=st.session_state["sheet_id"], placeholder="Your Google Sheet ID", key="sheet_id_fresh")
-    st.session_state["sheet_id"] = sheet_id_input
+    sheet_id_input = st.text_input("Google Sheet ID or URL", key="sheet_id", placeholder="Your Google Sheet ID or URL", help="Enter your raw Sheet ID or full Google Sheets link.")
 with col2:
     keywords_input = st.text_area(
         "Keywords (comma-separated)",
-        value=st.session_state["keywords_list"],
+        key="keywords_list",
         placeholder="e.g. Hotels, Restaurants, Bars, Cafes",
-        key="keywords_fresh",
     )
-    st.session_state["keywords_list"] = keywords_input
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Fetch Coverage (preview)
@@ -387,10 +399,11 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
                             st.info(f"ℹ️ **0** new leads added to SQLite database ({dup_db_count} duplicates skipped — already saved).")
 
                         # Sync unsynced leads from SQLite to Google Sheets (Self-healing sync)
-                        if sheet_id and os.path.exists("service_account.json"):
+                        raw_sheet_id = SheetManager.extract_sheet_id(sheet_id)
+                        if raw_sheet_id and os.path.exists("service_account.json"):
                             st.write(f"📊 Syncing unsynced leads from SQLite to Google Sheets...")
                             try:
-                                sm = SheetManager(sheet_id, "service_account.json")
+                                sm = SheetManager(raw_sheet_id, "service_account.json")
                                 unsynced_leads = pm.get_unsynced_leads()
                                 if unsynced_leads:
                                     st.write(f"Found **{len(unsynced_leads)}** unsynced lead(s) in SQLite. Writing to Google Sheets...")
@@ -435,7 +448,7 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
                                 st.warning(f"⚠️ Google Sheets sync error: {e_sheet}. Leads are safe in SQLite.")
                                 pm.save_progress(city, kw, area_key)
                         else:
-                            if not sheet_id:
+                            if not raw_sheet_id:
                                 st.info("ℹ️ Google Sheets sync skipped (Google Sheet ID was not provided).")
                             elif not os.path.exists("service_account.json"):
                                 st.warning("⚠️ Google Sheets sync skipped (service_account.json missing). Upload credentials to enable sync.")
@@ -461,7 +474,8 @@ async def run_scraper(city_input_raw, country_input_raw, phone_prefix_input, she
 if "scraping_active" not in st.session_state:
     st.session_state["scraping_active"] = False
 
-sheets_sync_enabled = bool(sheet_id_input.strip() and has_creds)
+parsed_sheet_id = SheetManager.extract_sheet_id(sheet_id_input)
+sheets_sync_enabled = bool(parsed_sheet_id and has_creds)
 can_start = bool(city_input.strip() and keywords_input.strip())
 
 if not st.session_state["scraping_active"]:
@@ -476,6 +490,8 @@ if not st.session_state["scraping_active"]:
     else:
         if sheets_sync_enabled:
             st.success("✅ **Ready to scrape!** Google Sheets sync is enabled.")
+        elif parsed_sheet_id and not has_creds:
+            st.warning("⚠️ **Ready to scrape (Local SQLite only)!** Google Sheet ID is detected, but `service_account.json` is missing. Upload credentials in the sidebar to enable live Google Sheets sync.")
         else:
             st.info("ℹ️ **Ready to scrape!** Leads will be saved locally in SQLite. *(Optional: Enter Sheet ID and upload service account credentials to enable live Google Sheets sync)*.")
 
@@ -511,7 +527,7 @@ else:
                 city_input_raw  = current_city,
                 country_input_raw = country_input,
                 phone_prefix_input = phone_prefix_input,
-                sheet_id        = sheet_id_input,
+                sheet_id        = parsed_sheet_id,
                 keywords_raw    = keywords_input,
                 status_container= status_container,
                 resume_enabled  = resume_enabled,
